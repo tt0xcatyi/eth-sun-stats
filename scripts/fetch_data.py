@@ -14,6 +14,21 @@ from datetime import datetime, timedelta, timezone
 
 PUBLIC_ID = "5221328836951983617"
 PRIVATE_ID = "5300659356434760449"
+ALT_BTC_ID = "5309139702588308225"  # 小號「Btc止损迟到」
+HISTORY_SOURCES = [  # (portfolioId, source tag) for closed historical lead portfolios
+    (PUBLIC_ID, "main_history"),
+    (ALT_BTC_ID, "alt_btc_history"),
+]
+SOURCE_LABELS = {
+    "main_current": "主號・目前專案",
+    "main_history": "主號・歷史專案",
+    "alt_btc_history": "小號 Btc止损迟到・歷史專案",
+}
+DATASETS = {  # dataset key -> included sources
+    "all": ["main_current", "main_history", "alt_btc_history"],
+    "main": ["main_current", "main_history"],
+    "current": ["main_current"],
+}
 BASE = "https://www.binance.com/bapi/futures/v1"
 TZ = timezone(timedelta(hours=8))  # Asia/Taipei
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -87,12 +102,14 @@ def charts(pid):
     return res
 
 
-def position_history(pid):
+def position_history(pid, history=False):
     seen, trades, page = set(), [], 1
     total = None
     while page <= 100:
-        d = request(f"{BASE}/friendly/future/copy-trade/lead-portfolio/position-history",
-                    {"pageNumber": page, "pageSize": 20, "portfolioId": pid}) or {}
+        body = {"pageNumber": page, "pageSize": 20, "portfolioId": pid}
+        if history:
+            body["history"] = True
+        d = request(f"{BASE}/friendly/future/copy-trade/lead-portfolio/position-history", body) or {}
         lst = d.get("list") or []
         total = d.get("total", total)
         for t in lst:
@@ -144,11 +161,52 @@ def bucket(trades):
 HOLD_BINS = [("<1h", 60), ("1-4h", 240), ("4-12h", 720), ("12-24h", 1440), ("1-3天", 4320), (">3天", float("inf"))]
 
 
+ARCHIVE_PATH = os.path.join(ROOT, "data", "historical_archive.json")
+
+
+def load_archive():
+    if os.path.exists(ARCHIVE_PATH):
+        with open(ARCHIVE_PATH, encoding="utf-8") as fh:
+            return json.load(fh)
+    return {"note": "Append-only archive of closed historical lead-portfolio positions. Rows are never removed.",
+            "accounts": {}, "positions": {}}
+
+
+def merge_archive(archive, pid, src, nickname, close_count, rows):
+    """Merge-only: add new rows / refresh existing ones, never delete."""
+    now = int(time.time() * 1000)
+    acc = archive["accounts"].setdefault(pid, {})
+    acc.update({"nickname": nickname, "source": src, "closeLeadCount": close_count, "lastFetched": now,
+                "lastApiCount": len(rows)})
+    added = 0
+    for r in rows:
+        key = f"{pid}:{r['positionId']}"
+        if key not in archive["positions"]:
+            added += 1
+            archive["positions"][key] = {**r, "portfolioId": pid, "source": src, "firstArchived": now}
+        else:
+            first = archive["positions"][key].get("firstArchived", now)
+            archive["positions"][key] = {**r, "portfolioId": pid, "source": src, "firstArchived": first}
+    return added
+
+
+def save_archive(archive):
+    os.makedirs(os.path.dirname(ARCHIVE_PATH), exist_ok=True)
+    archive["positions"] = dict(sorted(archive["positions"].items(), key=lambda kv: kv[1].get("closed", 0)))
+    tmp = ARCHIVE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(archive, fh, ensure_ascii=False, indent=1)
+        fh.write("\n")
+    os.replace(tmp, ARCHIVE_PATH)
+
+
 def build(trades_raw):
     trades = []
     for t in trades_raw:
         o, c = int(t["opened"]), int(t["closed"])
         trades.append({
+            "key": t["_key"],
+            "src": t["_src"],
             "symbol": t["symbol"],
             "side": t.get("side"),
             "opened": o,
@@ -192,6 +250,7 @@ def build(trades_raw):
         lo = hi
 
     summary = bucket(trades)
+    summary["maxLossTrade"] = min(trades, key=lambda x: x["pnl"])["key"] if trades else None
     summary["firstOpen"] = min(t["opened"] for t in trades)
     summary["lastClose"] = max(t["closed"] for t in trades)
     return trades, monthly, symbols, sides, hold_dist, summary
@@ -209,12 +268,46 @@ def main():
         priv_detail = detail(PRIVATE_ID)
         priv_perf = performance(PRIVATE_ID)
         priv_chart = charts(PRIVATE_ID)
+        hist = []
+        for pid, src in HISTORY_SOURCES:
+            det = pub_detail if pid == PUBLIC_ID else detail(pid)
+            rows, _ = position_history(pid, history=True)
+            hist.append((pid, src, det, rows))
     except FetchError as e:
         print(f"[fetch_data] ABORT: {e}", file=sys.stderr)
         sys.exit(1)
 
-    trades, monthly, symbols, sides, hold_dist, summary = build(raw)
-    summary["apiTotal"] = total
+    archive = load_archive()
+    accounts = {}
+    for pid, src, det, rows in hist:
+        added = merge_archive(archive, pid, src, det.get("nickname"), det.get("closeLeadCount"), rows)
+        accounts[src] = {"portfolioId": pid, "nickname": det.get("nickname"), "closeLeadCount": det.get("closeLeadCount"),
+                         "apiCount": len(rows)}
+        print(f"[fetch_data] history {src} ({pid}): api={len(rows)} new={added}")
+    accounts["main_current"] = {"portfolioId": PUBLIC_ID, "nickname": pub_detail.get("nickname"),
+                                "closeLeadCount": pub_detail.get("closeLeadCount"), "apiCount": len(raw)}
+
+    merged = {}
+    for r in archive["positions"].values():
+        k = f"{r['portfolioId']}:{r['positionId']}"
+        merged[k] = {**r, "_key": k, "_src": r["source"]}
+    for r in raw:  # current portfolio rows win over any archived duplicate
+        k = f"{PUBLIC_ID}:{r['positionId']}"
+        merged[k] = {**r, "_key": k, "_src": "main_current"}
+
+    all_trades = None
+    datasets = {}
+    for name, srcs in DATASETS.items():
+        trades, monthly, symbols, sides, hold_dist, summary = build([r for r in merged.values() if r["_src"] in srcs])
+        if name == "all":
+            all_trades = trades
+        datasets[name] = {"sources": srcs, "summary": summary, "monthly": monthly, "symbols": symbols,
+                          "sides": sides, "holdDist": hold_dist}
+    datasets["current"]["summary"]["apiTotal"] = total
+    archive_counts = {}
+    for r in archive["positions"].values():
+        archive_counts[r["source"]] = archive_counts.get(r["source"], 0) + 1
+
     now = datetime.now(TZ)
     data = {
         "generatedAt": int(now.timestamp() * 1000),
@@ -223,13 +316,14 @@ def main():
         "public": {"id": PUBLIC_ID, "detail": pub_detail, "performance": pub_perf, "charts": pub_chart},
         "private": {"id": PRIVATE_ID, "detail": priv_detail, "performance": priv_perf, "charts": priv_chart},
         "openPositions": opens,
-        "summary": summary,
-        "monthly": monthly,
-        "symbols": symbols,
-        "sides": sides,
-        "holdDist": hold_dist,
-        "trades": trades,
+        "sourceLabels": SOURCE_LABELS,
+        "accounts": accounts,
+        "archiveCounts": archive_counts,
+        "defaultDataset": "all",
+        "datasets": datasets,
+        "trades": all_trades,
     }
+    save_archive(archive)
     js = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     for name, content in (("data.json", js), ("data.js", f"window.ETH_SUN_DATA = {js};\n")):
         path = os.path.join(ROOT, name)
@@ -237,8 +331,12 @@ def main():
         with open(tmp, "w", encoding="utf-8") as fh:
             fh.write(content)
         os.replace(tmp, path)
-    print(f"[fetch_data] OK trades={len(trades)} (api total={total}) open={len(opens)} "
-          f"range={ts8(summary['firstOpen']):%Y-%m-%d}~{ts8(summary['lastClose']):%Y-%m-%d} pnl={summary['pnl']:.2f}")
+    for name, d in datasets.items():
+        sm = d["summary"]
+        print(f"[fetch_data] {name}: trades={sm['count']} win={sm['wins']}/{sm['count']} ({sm['winRate']}%) "
+              f"pnl={sm['pnl']:.2f} maxLoss={sm['maxLoss']:.2f} "
+              f"range={ts8(sm['firstOpen']):%Y-%m-%d}~{ts8(sm['lastClose']):%Y-%m-%d}")
+    print(f"[fetch_data] OK current api total={total} open={len(opens)} archive={archive_counts}")
 
 
 if __name__ == "__main__":

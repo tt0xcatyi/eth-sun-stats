@@ -35,23 +35,42 @@
     options: Object.assign({ plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => sMoney(c.raw) } } }, scales: { x: { grid: { display: false } }, y: { grid: { color: '#f1f2f4' } } } }, opts)
   });
 
+  // ---------- dataset (含歷史專案) ----------
+  const DS_LABELS = { all: '全部（含主號＋小號歷史專案）', main: '僅主號（目前＋歷史專案）', current: '僅主號目前專案' };
+  const SRC_TAG = { main_current: ['主號・目前', 'src-cur'], main_history: ['主號・歷史', 'src-mh'], alt_btc_history: ['小號・歷史', 'src-alt'] };
+  let dsKey = D.defaultDataset || 'all', X, S;
+  function setDataset(k) {
+    dsKey = D.datasets[k] ? k : 'all';
+    const ds = D.datasets[dsKey];
+    X = Object.assign({}, ds, { trades: D.trades.filter(t => ds.sources.includes(t.src)) });
+    S = X.summary;
+    document.getElementById('rangeBadge').textContent = `${fmtD(S.firstOpen)} — ${fmtD(S.lastClose)}`;
+    buildMonthNav();
+  }
+  const dsBar = () => `<div class="ds-bar"><span class="ds-label">統計範圍</span><span class="seg ds-seg" id="segDs">${Object.keys(DS_LABELS).map(k => `<button data-ds="${k}" class="${k === dsKey ? 'on' : ''}">${DS_LABELS[k]}</button>`).join('')}</span></div>`;
+  const histNotice = () => { const A = D.accounts || {}, mh = A.main_history || {}, al = A.alt_btc_history || {}, ac = D.archiveCounts || {}; const n = (ac.main_history || 0) + (ac.alt_btc_history || 0);
+    return `<div class="notice">ℹ️ <b>歷史專案透明揭露：</b>主號已關閉過 <b>${mh.closeLeadCount ?? '—'}</b> 個歷史帶單專案、小號「${esc(al.nickname || 'Btc止损迟到')}」已關閉過 <b>${al.closeLeadCount ?? '—'}</b> 個歷史專案（幣安 closeLeadCount）。幣安公開介面僅保留約 120 天內的舊單（2026/08 以前已被平台截斷），本站已永久歸檔 <b>${n}</b> 筆歷史專案紀錄（主號 ${ac.main_history || 0} 筆、小號 ${ac.alt_btc_history || 0} 筆），避免到期消失。</div>`; };
+  const srcTag = src => { const t = SRC_TAG[src] || [src, '']; return `<span class="tag ${t[1]}">${t[0]}</span>`; };
+
   // ---------- header ----------
-  const S = D.summary;
-  document.getElementById('rangeBadge').textContent = `${fmtD(S.firstOpen)} — ${fmtD(S.lastClose)}`;
   document.getElementById('updatedPill').innerHTML = `<span class="dot"></span><span class="lbl">最後更新：</span>${esc(D.generatedAtText)} (UTC+8)`;
 
   // ---------- sidebar ----------
-  const years = {};
-  D.monthly.forEach(m => (years[m.month.slice(0, 4)] = years[m.month.slice(0, 4)] || []).push(m));
-  document.getElementById('monthNav').innerHTML = Object.keys(years).sort().reverse().map(y =>
-    `<div class="sidebar-group"><span class="sidebar-group-label">${y} 月份報告</span>` +
-    years[y].slice().reverse().map(m => `<div class="nav-item" data-route="m-${m.month}"><span class="nav-item-label">${+m.month.slice(5)} 月</span><span class="nb ${cls(m.pnl)}">${sMoney(m.pnl, 0)}</span></div>`).join('') +
-    `</div>`).join('');
+  function buildMonthNav() {
+    const years = {};
+    X.monthly.forEach(m => (years[m.month.slice(0, 4)] = years[m.month.slice(0, 4)] || []).push(m));
+    document.getElementById('monthNav').innerHTML = Object.keys(years).sort().reverse().map(y =>
+      `<div class="sidebar-group"><span class="sidebar-group-label">${y} 月份報告</span>` +
+      years[y].slice().reverse().map(m => `<div class="nav-item" data-route="m-${m.month}"><span class="nav-item-label">${+m.month.slice(5)} 月</span><span class="nb ${cls(m.pnl)}">${sMoney(m.pnl, 0)}</span></div>`).join('') +
+      `</div>`).join('');
+  }
   const sidebar = document.getElementById('sidebar'), backdrop = document.getElementById('backdrop');
   const closeMenu = () => { sidebar.classList.remove('open'); backdrop.classList.remove('show'); };
   document.getElementById('menuBtn').onclick = () => { sidebar.classList.toggle('open'); backdrop.classList.toggle('show'); };
   backdrop.onclick = closeMenu;
   sidebar.addEventListener('click', e => { const it = e.target.closest('.nav-item'); if (it) { location.hash = it.dataset.route; closeMenu(); } });
+  main.addEventListener('click', e => { const b = e.target.closest('#segDs button'); if (!b || b.dataset.ds === dsKey) return; setDataset(b.dataset.ds); route(true); });
+  setDataset(dsKey);
 
   // ---------- overview ----------
   function overview() {
@@ -59,13 +78,16 @@
     const aum = +P.detail.aumAmount + +V.detail.aumAmount;
     main.innerHTML = `
       <div class="page-title">總覽</div>
-      <div class="page-sub">公域組合 ${P.id} · 平倉明細 ${S.count} 筆（${fmtD(S.firstOpen)} — ${fmtD(S.lastClose)}，時間皆為 UTC+8）</div>
+      <div class="page-sub">${DS_LABELS[dsKey]} · 平倉明細 ${S.count} 筆（${fmtD(S.firstOpen)} — ${fmtD(S.lastClose)}，時間皆為 UTC+8）</div>
+      ${dsBar()}${histNotice()}
       <div class="grid kpis">
         ${kpi('公域 90D ROI', pct(pp['90D'].roi), `盈虧 ${sMoney(pp['90D'].pnl)}`, cls(pp['90D'].roi))}
         ${kpi('公域 30D ROI', pct(pp['30D'].roi), `盈虧 ${sMoney(pp['30D'].pnl)}`, cls(pp['30D'].roi))}
         ${kpi('公域 7D ROI', pct(pp['7D'].roi), `盈虧 ${sMoney(pp['7D'].pnl)}`, cls(pp['7D'].roi))}
-        ${kpi('已實現總盈虧', sMoney(S.pnl), `平均每筆 ${sMoney(S.avgPnl)}`, cls(S.pnl))}
-        ${kpi('總勝率（平倉）', num(S.winRate, 1) + '%', `${S.wins} 勝 / ${S.count} 筆 · 幣安訂單勝率 90D ${num(pp['90D'].winRate, 1)}%`)}
+        ${kpi('累計平倉盈虧', sMoney(S.pnl), `平均每筆 ${sMoney(S.avgPnl)}`, cls(S.pnl))}
+        ${kpi('總勝率（平倉）', num(S.winRate, 1) + '%', `${S.wins} 勝 / ${S.losses} 負 · 幣安公域訂單勝率 90D ${num(pp['90D'].winRate, 1)}%`)}
+        ${kpi('總平倉筆數', S.count, Object.entries(X.trades.reduce((a, t) => (a[t.src] = (a[t.src] || 0) + 1, a), {})).map(([k, v]) => `${(SRC_TAG[k] || [k])[0]} ${v}`).join(' · '))}
+        ${kpi('最大單筆虧損', S.maxLoss < 0 ? sMoney(S.maxLoss) : '無虧損單', (() => { const t = X.trades.find(t => t.key === S.maxLossTrade); return t && S.maxLoss < 0 ? `${sym(t.symbol)} ${t.side === 'Long' ? '多' : '空'} · ${fmtD(t.closed)} · ${(SRC_TAG[t.src] || [t.src])[0]}` : '本範圍全部平倉皆獲利'; })(), S.maxLoss < 0 ? 'neg' : '')}
         ${kpi('最大回撤 30D / 90D', `${num(pp['30D'].mdd)}% / ${num(pp['90D'].mdd)}%`, '幣安官方 MDD', 'neg')}
         ${kpi('平均持倉時間', dur(S.avgHoldMin), `中位數 ${dur(S.medianHoldMin)}`)}
         ${kpi('管理資金 (AUM)', '$' + num(aum, 0), `公域 $${num(P.detail.aumAmount, 0)} · 私域 $${num(V.detail.aumAmount, 0)}`)}
@@ -97,17 +119,18 @@
         <span style="display:flex;gap:8px;flex-wrap:wrap"><span class="seg" id="segPort"><button data-v="public" class="on">公域</button><button data-v="private">私域</button></span><span class="seg" id="segType"><button data-v="ROI" class="on">ROI %</button><button data-v="PNL">盈虧 USDT</button></span><span class="seg" id="segRange"><button data-v="30D">30D</button><button data-v="90D" class="on">90D</button></span></span></div>
         <div class="chart-box"><canvas id="cTrend"></canvas></div></div>
 
+      <div class="card" style="margin-top:14px"><div class="card-h"><span class="card-t">累計已實現盈虧曲線（逐筆平倉 · ${DS_LABELS[dsKey]}）</span></div><div class="chart-box"><canvas id="cCum"></canvas></div></div>
       <div class="grid g2" style="margin-top:14px">
         <div class="card"><div class="card-h"><span class="card-t">各月已實現盈虧</span></div><div class="chart-box sm"><canvas id="cMonth"></canvas></div></div>
         <div class="card"><div class="card-h"><span class="card-t">各幣種已實現盈虧</span></div><div class="chart-box sm"><canvas id="cSym"></canvas></div></div>
       </div>
       <div class="card" style="margin-top:14px"><div class="card-h"><span class="card-t">幣種統計表</span></div><div class="tbl-wrap"><table class="cmp"><thead><tr><th>幣種</th><th>筆數</th><th>勝率</th><th>已實現盈虧</th><th>平均每筆</th><th>最大單筆</th><th>平均持倉</th></tr></thead><tbody>
-        ${D.symbols.map(s => `<tr><td><b>${sym(s.symbol)}</b></td><td>${s.count}</td><td>${num(s.winRate, 1)}%</td><td class="${cls(s.pnl)}">${sMoney(s.pnl)}</td><td>${sMoney(s.avgPnl)}</td><td>${sMoney(s.maxWin)}</td><td>${dur(s.avgHoldMin)}</td></tr>`).join('')}
+        ${X.symbols.map(s => `<tr><td><b>${sym(s.symbol)}</b></td><td>${s.count}</td><td>${num(s.winRate, 1)}%</td><td class="${cls(s.pnl)}">${sMoney(s.pnl)}</td><td>${sMoney(s.avgPnl)}</td><td>${sMoney(s.maxWin)}</td><td>${dur(s.avgHoldMin)}</td></tr>`).join('')}
       </tbody></table></div></div>
 
       <div class="grid g2" style="margin-top:14px">
         <div class="card"><div class="card-h"><span class="card-t">多空筆數與盈虧</span></div><div class="chart-box sm"><canvas id="cSide"></canvas></div>
-          <div class="note">做多 ${D.sides.Long.count} 筆 · ${sMoney(D.sides.Long.pnl)} · 勝率 ${num(D.sides.Long.winRate, 1)}%　｜　做空 ${D.sides.Short.count} 筆 · ${sMoney(D.sides.Short.pnl)} · 勝率 ${num(D.sides.Short.winRate, 1)}%</div></div>
+          <div class="note">做多 ${X.sides.Long.count} 筆 · ${sMoney(X.sides.Long.pnl)} · 勝率 ${num(X.sides.Long.winRate, 1)}%　｜　做空 ${X.sides.Short.count} 筆 · ${sMoney(X.sides.Short.pnl)} · 勝率 ${num(X.sides.Short.winRate, 1)}%</div></div>
         <div class="card"><div class="card-h"><span class="card-t">持倉時間分佈</span></div><div class="chart-box sm"><canvas id="cHold"></canvas></div></div>
       </div>`;
 
@@ -127,15 +150,20 @@
     });
     drawTrend();
 
-    mk('cMonth', barCfg(D.monthly.map(m => m.month.replace('-', '/')), D.monthly.map(m => +m.pnl.toFixed(2))));
-    mk('cSym', barCfg(D.symbols.map(s => sym(s.symbol)), D.symbols.map(s => +s.pnl.toFixed(2)), { indexAxis: 'y', scales: { x: { grid: { color: '#f1f2f4' } }, y: { grid: { display: false } } } }));
+    const cumT = X.trades.slice().sort((a, b) => a.closed - b.closed); let acc = 0;
+    const cumPts = cumT.map(t => (acc += t.pnl, +acc.toFixed(2)));
+    mk('cCum', { type: 'line', data: { labels: cumT.map(t => fmtMD(t.closed)), datasets: [{ data: cumPts, borderColor: BLUE, backgroundColor: 'rgba(26,86,219,.08)', fill: true, tension: .15, borderWidth: 2,
+      pointRadius: cumT.map(t => t.src === 'main_current' ? 0 : 2.5), pointBackgroundColor: cumT.map(t => t.src === 'alt_btc_history' ? '#d97706' : t.src === 'main_history' ? RED : BLUE) }] },
+      options: { interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: false }, tooltip: { callbacks: { title: c => { const t = cumT[c[0].dataIndex]; return `${fmtDT(t.closed)} · ${sym(t.symbol)} ${t.side === 'Long' ? '多' : '空'} · ${(SRC_TAG[t.src] || [t.src])[0]}`; }, label: c => `單筆 ${sMoney(cumT[c.dataIndex].pnl)} · 累計 ${sMoney(c.raw)}` } } }, scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 10 } }, y: { grid: { color: '#f1f2f4' } } } } });
+    mk('cMonth', barCfg(X.monthly.map(m => m.month.replace('-', '/')), X.monthly.map(m => +m.pnl.toFixed(2))));
+    mk('cSym', barCfg(X.symbols.map(s => sym(s.symbol)), X.symbols.map(s => +s.pnl.toFixed(2)), { indexAxis: 'y', scales: { x: { grid: { color: '#f1f2f4' } }, y: { grid: { display: false } } } }));
     mk('cSide', { type: 'bar', data: { labels: ['做多 Long', '做空 Short'], datasets: [
-      { label: '筆數', data: [D.sides.Long.count, D.sides.Short.count], backgroundColor: 'rgba(26,86,219,.75)', yAxisID: 'y', borderRadius: 4, maxBarThickness: 46 },
-      { label: '已實現盈虧 (USDT)', data: [+D.sides.Long.pnl.toFixed(2), +D.sides.Short.pnl.toFixed(2)], backgroundColor: 'rgba(14,159,110,.75)', yAxisID: 'y1', borderRadius: 4, maxBarThickness: 46 }] },
+      { label: '筆數', data: [X.sides.Long.count, X.sides.Short.count], backgroundColor: 'rgba(26,86,219,.75)', yAxisID: 'y', borderRadius: 4, maxBarThickness: 46 },
+      { label: '已實現盈虧 (USDT)', data: [+X.sides.Long.pnl.toFixed(2), +X.sides.Short.pnl.toFixed(2)], backgroundColor: 'rgba(14,159,110,.75)', yAxisID: 'y1', borderRadius: 4, maxBarThickness: 46 }] },
       options: { plugins: { legend: { position: 'bottom' } }, scales: { x: { grid: { display: false } }, y: { position: 'left', grid: { color: '#f1f2f4' }, title: { display: true, text: '筆數' } }, y1: { position: 'right', grid: { display: false }, title: { display: true, text: 'USDT' } } } } });
-    mk('cHold', { type: 'bar', data: { labels: D.holdDist.map(h => h.label), datasets: [
-      { label: '筆數', data: D.holdDist.map(h => h.count), backgroundColor: 'rgba(26,86,219,.75)', yAxisID: 'y', borderRadius: 4, maxBarThickness: 40 },
-      { type: 'line', label: '盈虧 (USDT)', data: D.holdDist.map(h => +h.pnl.toFixed(2)), borderColor: GREEN, backgroundColor: GREEN, yAxisID: 'y1', tension: .3 }] },
+    mk('cHold', { type: 'bar', data: { labels: X.holdDist.map(h => h.label), datasets: [
+      { label: '筆數', data: X.holdDist.map(h => h.count), backgroundColor: 'rgba(26,86,219,.75)', yAxisID: 'y', borderRadius: 4, maxBarThickness: 40 },
+      { type: 'line', label: '盈虧 (USDT)', data: X.holdDist.map(h => +h.pnl.toFixed(2)), borderColor: GREEN, backgroundColor: GREEN, yAxisID: 'y1', tension: .3 }] },
       options: { plugins: { legend: { position: 'bottom' } }, scales: { x: { grid: { display: false } }, y: { grid: { color: '#f1f2f4' }, title: { display: true, text: '筆數' } }, y1: { position: 'right', grid: { display: false }, title: { display: true, text: 'USDT' } } } } });
   }
 
@@ -197,19 +225,20 @@
 
   // ---------- monthly ----------
   function monthly(key) {
-    const M = D.monthly.find(m => m.month === key);
-    if (!M) return overview();
-    const trades = D.trades.filter(t => t.month === key);
+    const M = X.monthly.find(m => m.month === key);
+    if (!M) { main.innerHTML = `<div class="page-title">${key.slice(0, 4)} 年 ${+key.slice(5)} 月 報告</div>${dsBar()}<div class="card" style="margin-top:14px">「${DS_LABELS[dsKey]}」範圍內本月沒有平倉紀錄。</div>`; return; }
+    const trades = X.trades.filter(t => t.month === key);
     const syms = [...new Set(trades.map(t => t.symbol))].sort();
     main.innerHTML = `
       <div class="page-title">${key.slice(0, 4)} 年 ${+key.slice(5)} 月 報告</div>
-      <div class="page-sub">依平倉時間 (UTC+8) 歸屬月份 · 公域組合逐筆明細</div>
+      <div class="page-sub">依平倉時間 (UTC+8) 歸屬月份 · ${DS_LABELS[dsKey]}</div>
+      ${dsBar()}${trades.some(t => t.src !== 'main_current') ? histNotice() : ''}
       <div class="grid kpis">
         ${kpi('該月已實現盈虧', sMoney(M.pnl), `平均每筆 ${sMoney(M.avgPnl)}`, cls(M.pnl))}
         ${kpi('勝率', num(M.winRate, 1) + '%', `${M.wins} 勝 / ${M.losses} 負`)}
         ${kpi('交易筆數', M.count, `${syms.length} 個幣種`)}
         ${kpi('最大單筆獲利', sMoney(M.maxWin), '', cls(M.maxWin))}
-        ${kpi('最小單筆 / 最大虧損', sMoney(M.maxLoss), '', cls(M.maxLoss))}
+        ${kpi('最大單筆虧損', M.maxLoss < 0 ? sMoney(M.maxLoss) : '無虧損單', M.maxLoss < 0 ? '' : `最小單筆 ${sMoney(M.maxLoss)}`, M.maxLoss < 0 ? 'neg' : '')}
         ${kpi('平均持倉時間', dur(M.avgHoldMin), `中位數 ${dur(M.medianHoldMin)}`)}
       </div>
       <div class="grid g2" style="margin-top:14px">
@@ -219,33 +248,36 @@
       <div class="section-title">交易明細</div>
       <div class="card"><div class="card-h"><span class="card-t" id="tCount"></span><div class="filters">
         <select id="fSym"><option value="">全部幣種</option>${syms.map(s => `<option value="${s}">${sym(s)}</option>`).join('')}</select>
+        ${[...new Set(trades.map(t => t.src))].length > 1 ? `<select id="fSrc"><option value="">全部來源</option>${[...new Set(trades.map(t => t.src))].map(k => `<option value="${k}">${(SRC_TAG[k] || [k])[0]}</option>`).join('')}</select>` : ''}
         <select id="fSide"><option value="">全部方向</option><option value="Long">做多</option><option value="Short">做空</option></select></div></div>
-        <div class="tbl-wrap"><table><thead><tr><th>幣種</th><th>方向</th><th>開倉時間 (UTC+8)</th><th>平倉時間 (UTC+8)</th><th>持倉時長</th><th>開倉均價</th><th>平倉均價</th><th>最大持倉量</th><th>已實現盈虧 USDT</th></tr></thead><tbody id="tBody"></tbody></table></div></div>`;
+        <div class="tbl-wrap"><table><thead><tr><th>來源</th><th>幣種</th><th>方向</th><th>開倉時間 (UTC+8)</th><th>平倉時間 (UTC+8)</th><th>持倉時長</th><th>開倉均價</th><th>平倉均價</th><th>最大持倉量</th><th>已實現盈虧 USDT</th></tr></thead><tbody id="tBody"></tbody></table></div></div>`;
     mk('cDay', barCfg(M.daily.map(d => d[0].slice(5).replace('-', '/')), M.daily.map(d => +d[1].toFixed(2))));
     mk('cMSym', barCfg(M.symbols.map(s => sym(s[0])), M.symbols.map(s => +s[1].toFixed(2)), { indexAxis: 'y', scales: { x: { grid: { color: '#f1f2f4' } }, y: { grid: { display: false } } } }));
     const pdp = v => v >= 100 ? 2 : v >= 1 ? 4 : 6;
     const render = () => {
       const fs = document.getElementById('fSym').value, fd = document.getElementById('fSide').value;
-      const rows = trades.filter(t => (!fs || t.symbol === fs) && (!fd || t.side === fd));
+      const fsrc = (document.getElementById('fSrc') || {}).value || '';
+      const rows = trades.filter(t => (!fs || t.symbol === fs) && (!fd || t.side === fd) && (!fsrc || t.src === fsrc));
       const tot = rows.reduce((a, t) => a + t.pnl, 0);
       document.getElementById('tCount').innerHTML = `${rows.length} 筆 · 合計 <span class="${cls(tot)}">${sMoney(tot)}</span>`;
-      document.getElementById('tBody').innerHTML = rows.map(t => `<tr><td><b>${sym(t.symbol)}</b></td><td><span class="tag ${t.side === 'Long' ? 'long' : 'short'}">${t.side === 'Long' ? '多' : '空'}</span></td><td>${fmtDT(t.opened)}</td><td>${fmtDT(t.closed)}</td><td>${dur(t.holdMin)}</td><td>${num(t.avgCost, pdp(t.avgCost))}</td><td>${num(t.avgClose, pdp(t.avgClose))}</td><td>${num(t.maxQty, 3)}</td><td class="${cls(t.pnl)}"><b>${sMoney(t.pnl)}</b></td></tr>`).join('') || '<tr><td colspan="9" style="text-align:center;color:#6b7280">無符合條件的交易</td></tr>';
+      document.getElementById('tBody').innerHTML = rows.map(t => `<tr><td>${srcTag(t.src)}</td><td><b>${sym(t.symbol)}</b></td><td><span class="tag ${t.side === 'Long' ? 'long' : 'short'}">${t.side === 'Long' ? '多' : '空'}</span></td><td>${fmtDT(t.opened)}</td><td>${fmtDT(t.closed)}</td><td>${dur(t.holdMin)}</td><td>${num(t.avgCost, pdp(t.avgCost))}</td><td>${num(t.avgClose, pdp(t.avgClose))}</td><td>${num(t.maxQty, 3)}</td><td class="${cls(t.pnl)}"><b>${sMoney(t.pnl)}</b></td></tr>`).join('') || '<tr><td colspan="10" style="text-align:center;color:#6b7280">無符合條件的交易</td></tr>';
     };
     document.getElementById('fSym').onchange = render;
     document.getElementById('fSide').onchange = render;
+    if (document.getElementById('fSrc')) document.getElementById('fSrc').onchange = render;
     render();
   }
 
   // ---------- router ----------
-  function route() {
+  function route(keepScroll) {
     const r = (location.hash || '#overview').slice(1);
     killCharts();
     document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.route === r || (r === '' && n.dataset.route === 'overview')));
     if (r === 'sim') simulator();
     else if (r.startsWith('m-')) monthly(r.slice(2));
     else { overview(); document.querySelector('.nav-item[data-route="overview"]').classList.add('active'); }
-    window.scrollTo(0, 0);
+    if (keepScroll !== true) window.scrollTo(0, 0);
   }
-  window.addEventListener('hashchange', route);
+  window.addEventListener('hashchange', () => route());
   route();
 })();
