@@ -56,13 +56,20 @@
   document.getElementById('updatedPill').innerHTML = `<span class="dot"></span><span class="lbl">最後更新：</span>${esc(D.generatedAtText)} (UTC+8)`;
 
   // ---------- sidebar ----------
+  // 月報酬率（保證金加權）= 該月 Σ已實現盈虧 ÷ 該月 Σ開倉保證金（均價 × 最大持倉量 ÷ 槓桿）
+  const RET_BASIS = '保證金加權報酬率 = 該月已實現盈虧 ÷ 該月所有平倉單的開倉保證金合計（均價 × 最大持倉量 ÷ 槓桿）';
+  const r1 = v => Math.round(v * 10) / 10;
+  const pctPill = (v, title) => `<span class="nb ${cls(v)}" title="${esc(title)}">${v > 0 ? '+' : ''}${v.toFixed(1)}%</span>`;
   function buildMonthNav() {
     const years = {};
     X.monthly.forEach(m => (years[m.month.slice(0, 4)] = years[m.month.slice(0, 4)] || []).push(m));
-    document.getElementById('monthNav').innerHTML = Object.keys(years).sort().reverse().map(y =>
-      `<div class="sidebar-group"><span class="sidebar-group-label">${y} 月份報告</span>` +
-      years[y].slice().reverse().map(m => `<div class="nav-item" data-route="m-${m.month}"><span class="nav-item-label">${+m.month.slice(5)} 月</span><span class="nb ${cls(m.pnl)}">${sMoney(m.pnl, 0)}</span></div>`).join('') +
-      `</div>`).join('');
+    document.getElementById('monthNav').innerHTML = Object.keys(years).sort().reverse().map(y => {
+      const ms = years[y], tot = r1(ms.reduce((a, m) => a + r1(m.retPct), 0)), totPnl = ms.reduce((a, m) => a + m.pnl, 0);
+      return `<div class="sidebar-group"><div class="sidebar-group-row"><span class="sidebar-group-label">${y} 月份報告</span>` +
+        pctPill(tot, `${y} 總和 = 各月百分比相加（${ms.map(m => `${+m.month.slice(5)}月 ${r1(m.retPct) > 0 ? '+' : ''}${r1(m.retPct).toFixed(1)}%`).join(' + ')}）\n合計已實現盈虧 ${sMoney(totPnl)}\n${RET_BASIS}`) + `</div>` +
+        ms.slice().reverse().map(m => `<div class="nav-item" data-route="m-${m.month}"><span class="nav-item-label">${+m.month.slice(5)} 月</span>${pctPill(r1(m.retPct), `${m.month.replace('-', '/')} 已實現盈虧 ${sMoney(m.pnl)} ÷ 開倉保證金 ${money(m.margin)}（${m.count} 筆）\n${RET_BASIS}`)}</div>`).join('') +
+        `</div>`;
+    }).join('');
   }
   const sidebar = document.getElementById('sidebar'), backdrop = document.getElementById('backdrop');
   const closeMenu = () => { sidebar.classList.remove('open'); backdrop.classList.remove('show'); };
@@ -112,7 +119,8 @@
 
       <div class="section-title">即時持倉狀態</div>
       <div class="card">${D.openPositions.length ? `<div class="tbl-wrap"><table><thead><tr><th>幣種</th><th>方向</th><th>數量</th><th>開倉均價</th><th>標記價格</th><th>未實現盈虧</th><th>槓桿</th></tr></thead><tbody>${D.openPositions.map(p => { const amt = +p.positionAmount; const side = p.positionSide === 'BOTH' ? (amt > 0 ? 'Long' : 'Short') : (p.positionSide === 'LONG' ? 'Long' : 'Short'); return `<tr><td><b>${sym(p.symbol)}</b></td><td><span class="tag ${side.toLowerCase()}">${side === 'Long' ? '多' : '空'}</span></td><td>${num(Math.abs(amt), 4)}</td><td>${num(+p.entryPrice, 4)}</td><td>${num(+p.markPrice, 4)}</td><td class="${cls(+p.unrealizedProfit)}">${sMoney(+p.unrealizedProfit)}</td><td>${p.leverage}x</td></tr>`; }).join('')}</tbody></table></div>`
-        : `<span class="empty-badge">⏸ 目前空倉</span><span style="margin-left:10px;color:var(--sub);font-size:12px">${D.public.detail.positionShow === false ? '（帶單員未公開即時持倉，以公開 API 回傳為準）' : ''}資料時間 ${esc(D.generatedAtText)}</span>`}</div>
+        : D.positionShow === false || (D.positionShow == null && D.public.detail.positionShow === false) ? `<span class="hidden-badge">🔒 持倉已隱藏（僅跟單可見）</span><div class="note" style="margin-top:10px">帶單員已開啟隱藏倉位，幣安公開介面無法讀取未平倉明細；實際可能有持倉，跟單後才看得到。資料時間 ${esc(D.generatedAtText)}</div>`
+        : `<span class="empty-badge">⏸ 目前無持倉</span><span style="margin-left:10px;color:var(--sub);font-size:12px">資料時間 ${esc(D.generatedAtText)}</span>`}</div>
 
       <div class="section-title">績效走勢</div>
       <div class="card"><div class="card-h"><span class="card-t">累計 ROI / 盈虧走勢（公域）</span>

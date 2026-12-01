@@ -80,7 +80,7 @@ def detail(pid):
     keep = ["leadPortfolioId", "nickname", "avatarUrl", "status", "portfolioType", "favoriteCount",
             "currentCopyCount", "maxCopyCount", "totalCopyCount", "marginBalance", "aumAmount", "copyAum",
             "copierPnl", "profitSharingRate", "startTime", "sharpRatio", "lockPeriod", "badgeName",
-            "lastTradeTime", "positionShow", "fixedRadioMinCopyUsd"]
+            "lastTradeTime", "positionShow", "fixedRadioMinCopyUsd", "closeLeadCount"]
     out = {k: d.get(k) for k in keep}
     out["tags"] = [t.get("tagLangKeyMessage") or t.get("tagName") for t in (d.get("tagItemVos") or [])]
     return out
@@ -143,6 +143,7 @@ def bucket(trades):
     n = len(trades)
     wins = sum(1 for t in trades if t["pnl"] > 0)
     pnl = sum(t["pnl"] for t in trades)
+    margin = sum(t["margin"] for t in trades)
     hold = [t["holdMin"] for t in trades]
     return {
         "count": n,
@@ -150,6 +151,9 @@ def bucket(trades):
         "losses": n - wins,
         "winRate": round(wins / n * 100, 2) if n else 0,
         "pnl": round(pnl, 4),
+        "margin": round(margin, 4),
+        # 保證金加權報酬率 = Σ已實現盈虧 / Σ開倉保證金(均價×最大持倉量÷槓桿)
+        "retPct": round(pnl / margin * 100, 4) if margin else 0,
         "avgPnl": round(pnl / n, 4) if n else 0,
         "maxWin": round(max((t["pnl"] for t in trades), default=0), 4),
         "maxLoss": round(min((t["pnl"] for t in trades), default=0), 4),
@@ -215,6 +219,7 @@ def build(trades_raw):
             "avgCost": f(t.get("avgCost")),
             "avgClose": f(t.get("avgClosePrice")),
             "maxQty": f(t.get("maxOpenInterest")),
+            "margin": round(f(t.get("avgCost")) * f(t.get("maxOpenInterest")) / (f(t.get("leverage"), 1) or 1), 4),
             "pnl": round(f(t.get("closingPnl")), 4),
             "leverage": t.get("leverage"),
             "roi": round(f(t.get("roi")) * 100, 2),
@@ -315,6 +320,7 @@ def main():
         "timezone": "UTC+8",
         "public": {"id": PUBLIC_ID, "detail": pub_detail, "performance": pub_perf, "charts": pub_chart},
         "private": {"id": PRIVATE_ID, "detail": priv_detail, "performance": priv_perf, "charts": priv_chart},
+        "positionShow": pub_detail.get("positionShow"),  # False = 帶單員隱藏即時持倉（公開 API 讀不到）
         "openPositions": opens,
         "sourceLabels": SOURCE_LABELS,
         "accounts": accounts,
