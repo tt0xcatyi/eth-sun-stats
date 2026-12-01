@@ -240,33 +240,76 @@
     // 與側欄一致的保證金加權報酬率：Σ盈虧 ÷ Σ開倉保證金（均價 × 最大持倉量 ÷ 槓桿）
     const tPct = t => t.margin > 0 ? t.pnl / t.margin * 100 : (Number.isFinite(t.roi) ? t.roi : null);
     const grpPct = ts => { const mg = ts.reduce((a, t) => a + (t.margin > 0 ? t.margin : 0), 0); return mg > 0 ? ts.reduce((a, t) => a + (t.margin > 0 ? t.pnl : 0), 0) / mg * 100 : null; };
-    const pTxt = v => v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(1)}%`;
+    const pTxt = v => v == null || !Number.isFinite(v) ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(1)}%`;
     const pSpan = v => `<span class="${v == null ? '' : cls(v)}">${pTxt(v)}</span>`;
     const monthPct = r1(M.retPct);
+    const totMargin = trades.reduce((a, t) => a + (t.margin > 0 ? t.margin : 0), 0);
+    const ofMargin = v => totMargin > 0 ? v / totMargin * 100 : null;
+    const winsT = trades.filter(t => t.pnl > 0), lossT = trades.filter(t => t.pnl <= 0);
+    const gw = winsT.reduce((a, t) => a + t.pnl, 0), gl = lossT.reduce((a, t) => a + t.pnl, 0);
+    const avgW = winsT.length ? gw / winsT.length : 0, avgL = lossT.length ? gl / lossT.length : 0;
+    const ratio = (a, b) => b < 0 ? num(a / -b, 2) : (a > 0 ? '∞' : '—');
+    const rr = ratio(avgW, avgL), pf = ratio(gw, gl);
+    const noLossNote = lossT.length ? '' : '本月無虧損單';
     const bestT = trades.reduce((a, t) => !a || t.pnl > a.pnl ? t : a, null), worstT = trades.reduce((a, t) => !a || t.pnl < a.pnl ? t : a, null);
-    const tDesc = t => `${sym(t.symbol)} ${t.side === 'Long' ? '多' : '空'} · ${pTxt(tPct(t))}`;
+    const tDesc = t => `${sym(t.symbol)} ${t.side === 'Long' ? '多' : '空'} · ${pTxt(tPct(t))} / ${sMoney(t.pnl)}`;
+    const winShare = gw - gl > 0 ? gw / (gw - gl) * 100 : 0, lossShare = gw - gl > 0 ? -gl / (gw - gl) * 100 : 0;
+    const L = trades.filter(t => t.side === 'Long').length, Sh = trades.length - L;
+    const symCnt = Object.entries(trades.reduce((a, t) => (a[t.symbol] = (a[t.symbol] || 0) + 1, a), {})).sort((a, b) => b[1] - a[1]);
+    const row = (k, v, c = '') => `<div class="st-row"><span>${k}</span><b class="${c}">${v}</b></div>`;
+    const bar = (label, v, color) => `<div class="hb-row"><div class="hb-top"><span>${label}</span><b>${num(v, 1)}%</b></div><div class="hb-track"><div class="hb-fill" style="width:${Math.max(0, Math.min(100, v))}%;background:${color}"></div></div></div>`;
     main.innerHTML = `
       <div class="page-title">${key.slice(0, 4)} 年 ${+key.slice(5)} 月 報告</div>
-      <div class="page-sub">依平倉時間 (UTC+8) 歸屬月份 · ${DS_LABELS[dsKey]}</div>
+      <div class="page-sub">依平倉時間 (UTC+8) 歸屬月份 · ${DS_LABELS[dsKey]} · 報酬率 % ＝ 盈虧 ÷ 開倉保證金（均價 × 最大持倉量 ÷ 槓桿）</div>
       ${dsBar()}${trades.some(t => t.src !== 'main_current') ? histNotice() : ''}
-      <div class="grid kpis">
-        ${kpi('該月已實現盈虧', `${sMoney(M.pnl)}<span class="kpi-pct ${cls(monthPct)}">${pTxt(monthPct)}</span>`, `平均每筆 ${sMoney(M.avgPnl)} · 報酬率＝盈虧 ÷ 開倉保證金 ${money(M.margin, 0)}`, cls(M.pnl))}
-        ${kpi('勝率', num(M.winRate, 1) + '%', `${M.wins} 勝 / ${M.losses} 負`)}
-        ${kpi('交易筆數', M.count, `${syms.length} 個幣種`)}
-        ${kpi('最大單筆獲利', sMoney(M.maxWin), bestT ? tDesc(bestT) : '', cls(M.maxWin))}
-        ${kpi('最大單筆虧損', M.maxLoss < 0 ? sMoney(M.maxLoss) : '無虧損單', M.maxLoss < 0 ? tDesc(worstT) : `最小單筆 ${sMoney(M.maxLoss)}（${tDesc(worstT)}）`, M.maxLoss < 0 ? 'neg' : '')}
+      <div class="grid kpis7">
+        <div class="card kpi-primary"><div class="kpi-label">淨利潤</div><div class="kpi-val">${pTxt(monthPct)}</div><div class="kpi-usd">${sMoney(M.pnl)}</div><div class="kpi-foot">開倉保證金 ${money(totMargin, 0)}</div></div>
+        ${kpi('勝率', num(M.winRate, 2) + '%', `${winsT.length} 勝 / ${lossT.length} 負`)}
+        ${kpi('盈虧比 R:R', rr, lossT.length ? '平均獲利 ÷ 平均虧損' : noLossNote)}
+        ${kpi('獲利因子 PF', pf, lossT.length ? '總獲利 ÷ 總虧損' : noLossNote)}
+        ${kpi('總單數', `${M.count} 筆`, `${syms.length} 個幣種`)}
+        ${kpi('獲利 / 虧損', `<span class="pos">${winsT.length}</span> / <span class="neg">${lossT.length}</span>`, '筆數')}
         ${kpi('平均持倉時間', dur(M.avgHoldMin), `中位數 ${dur(M.medianHoldMin)}`)}
+      </div>
+      <div class="grid mid2">
+        <div class="card"><div class="card-h"><span class="card-t">損益統計明細</span></div>
+          ${row('總獲利（獲利單合計）', `${sMoney(gw)}（${pTxt(ofMargin(gw))}）`, 'pos')}
+          ${row('總虧損（虧損單合計）', lossT.length ? `${sMoney(gl)}（${pTxt(ofMargin(gl))}）` : '$0.00（0.0%）', lossT.length ? 'neg' : '')}
+          ${row('淨利潤', `${sMoney(M.pnl)}（${pTxt(monthPct)}）`, cls(M.pnl))}
+          <div class="st-sep"></div>
+          ${row('平均每筆獲利', winsT.length ? sMoney(avgW) : '—', 'pos')}
+          ${row('平均每筆虧損', lossT.length ? sMoney(avgL) : '—', lossT.length ? 'neg' : '')}
+          ${row('盈虧比 (R:R)', rr)}
+          ${row('獲利因子 (PF)', pf)}
+          <div class="st-sep"></div>
+          ${row('最佳交易', bestT ? tDesc(bestT) : '—', bestT ? cls(bestT.pnl) : '')}
+          ${row('最差交易', worstT ? tDesc(worstT) : '—', worstT ? cls(worstT.pnl) : '')}
+          <div class="st-sep"></div>
+          ${bar('總獲利佔比', winShare, GREEN)}${bar('總虧損佔比', lossShare, RED)}${bar('本月勝率', M.winRate, BLUE)}
+        </div>
+        <div class="stack">
+          <div class="card"><div class="card-h"><span class="card-t">勝率分佈</span></div>
+            <div class="donut-wrap"><div class="donut"><canvas id="cWin"></canvas><div class="donut-c"><b>${num(M.winRate, 1)}%</b><span>勝率</span></div></div>
+              <div class="donut-legend"><div><i style="background:${GREEN}"></i>獲利筆數 <b>${winsT.length}</b></div><div><i style="background:${RED}"></i>虧損筆數 <b>${lossT.length}</b></div><div class="muted">共 ${trades.length} 筆</div></div></div></div>
+          <div class="card"><div class="card-h"><span class="card-t">多空方向</span></div>
+            <div class="ls-row"><div><span class="tag long">多 / LONG</span> <b>${L}</b> 筆</div><div><b>${Sh}</b> 筆 <span class="tag short">空 / SHORT</span></div></div>
+            <div class="ls-bar"><div style="width:${trades.length ? L / trades.length * 100 : 0}%;background:${GREEN}"></div><div style="flex:1;background:${RED}"></div></div>
+            <div class="ls-row muted"><span>多單 ${num(trades.length ? L / trades.length * 100 : 0, 1)}%</span><span>空單 ${num(trades.length ? Sh / trades.length * 100 : 0, 1)}%</span></div></div>
+          <div class="card"><div class="card-h"><span class="card-t">最多交易幣種</span></div>
+            <div class="chips">${symCnt.map(([k, v]) => `<span class="chip">${sym(k)} <b>${v}</b></span>`).join('')}</div></div>
+        </div>
       </div>
       <div class="grid g2" style="margin-top:14px">
         <div class="card"><div class="card-h"><span class="card-t">每日已實現盈虧</span></div><div class="chart-box sm"><canvas id="cDay"></canvas></div></div>
         <div class="card"><div class="card-h"><span class="card-t">各幣種盈虧</span></div><div class="chart-box sm"><canvas id="cMSym"></canvas></div></div>
       </div>
-      <div class="section-title">交易明細</div>
+      <div class="section-title">完整交易紀錄</div>
       <div class="card"><div class="card-h"><span class="card-t" id="tCount"></span><div class="filters">
         <select id="fSym"><option value="">全部幣種</option>${syms.map(s => `<option value="${s}">${sym(s)}</option>`).join('')}</select>
         ${[...new Set(trades.map(t => t.src))].length > 1 ? `<select id="fSrc"><option value="">全部來源</option>${[...new Set(trades.map(t => t.src))].map(k => `<option value="${k}">${(SRC_TAG[k] || [k])[0]}</option>`).join('')}</select>` : ''}
         <select id="fSide"><option value="">全部方向</option><option value="Long">做多</option><option value="Short">做空</option></select></div></div>
-        <div class="tbl-wrap"><table><thead><tr><th>來源</th><th>幣種</th><th>方向</th><th>開倉時間 (UTC+8)</th><th>平倉時間 (UTC+8)</th><th>持倉時長</th><th>開倉均價</th><th>平倉均價</th><th>最大持倉量</th><th class="r">已實現盈虧 USDT</th><th class="r">報酬率</th></tr></thead><tbody id="tBody"></tbody></table></div></div>`;
+        <div class="tbl-wrap"><table><thead><tr><th>#</th><th>來源</th><th>開倉 / 平倉時間 (UTC+8)</th><th>幣種</th><th>方向</th><th class="r">開倉均價</th><th class="r">平倉均價</th><th class="r">已實現盈虧 USDT</th><th class="r">報酬率 %</th><th>持倉時長</th></tr></thead><tbody id="tBody"></tbody></table></div></div>`;
+    mk('cWin', { type: 'doughnut', data: { labels: ['獲利', '虧損'], datasets: [{ data: [winsT.length, lossT.length], backgroundColor: [GREEN, RED], borderWidth: 0 }] }, options: { cutout: '72%', plugins: { legend: { display: false } } } });
     const dayPct = M.daily.map(d => grpPct(trades.filter(t => t.day === d[0])));
     const symPct = M.symbols.map(s => grpPct(trades.filter(t => t.symbol === s[0])));
     const tip = arr => ({ plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${sMoney(c.raw)}（${pTxt(arr[c.dataIndex])}）` } } } });
@@ -277,10 +320,9 @@
       const fs = document.getElementById('fSym').value, fd = document.getElementById('fSide').value;
       const fsrc = (document.getElementById('fSrc') || {}).value || '';
       const rows = trades.filter(t => (!fs || t.symbol === fs) && (!fd || t.side === fd) && (!fsrc || t.src === fsrc));
-      const tot = rows.reduce((a, t) => a + t.pnl, 0);
-      const gp = grpPct(rows);
+      const tot = rows.reduce((a, t) => a + t.pnl, 0), gp = grpPct(rows);
       document.getElementById('tCount').innerHTML = `${rows.length} 筆 · 合計 <span class="${cls(tot)}">${sMoney(tot)}</span>${rows.length ? `<span class="${gp == null ? '' : cls(gp)}">（${pTxt(gp)}）</span>` : ''}`;
-      document.getElementById('tBody').innerHTML = rows.map(t => `<tr><td>${srcTag(t.src)}</td><td><b>${sym(t.symbol)}</b></td><td><span class="tag ${t.side === 'Long' ? 'long' : 'short'}">${t.side === 'Long' ? '多' : '空'}</span></td><td>${fmtDT(t.opened)}</td><td>${fmtDT(t.closed)}</td><td>${dur(t.holdMin)}</td><td>${num(t.avgCost, pdp(t.avgCost))}</td><td>${num(t.avgClose, pdp(t.avgClose))}</td><td>${num(t.maxQty, 3)}</td><td class="r ${cls(t.pnl)}"><b>${sMoney(t.pnl)}</b></td><td class="r" title="${t.margin > 0 ? `${sMoney(t.pnl)} ÷ 開倉保證金 ${money(t.margin)}（${t.leverage}x）` : '幣安 roi 欄位'}">${pSpan(tPct(t))}</td></tr>`).join('') || '<tr><td colspan="11" style="text-align:center;color:#6b7280">無符合條件的交易</td></tr>';
+      document.getElementById('tBody').innerHTML = rows.map((t, n) => `<tr><td class="muted">${n + 1}</td><td>${srcTag(t.src)}</td><td class="dt">${fmtDT(t.opened)}<br><span class="muted">${fmtDT(t.closed)}</span></td><td><b>${sym(t.symbol)}</b></td><td><span class="tag ${t.side === 'Long' ? 'long' : 'short'}">${t.side === 'Long' ? '多' : '空'}</span></td><td class="r">${num(t.avgCost, pdp(t.avgCost))}</td><td class="r">${num(t.avgClose, pdp(t.avgClose))}</td><td class="r ${cls(t.pnl)}"><b>${sMoney(t.pnl)}</b></td><td class="r" title="${t.margin > 0 ? `${sMoney(t.pnl)} ÷ 開倉保證金 ${money(t.margin)}（${t.leverage}x）` : '幣安 roi 欄位'}">${pSpan(tPct(t))}</td><td>${dur(t.holdMin)}</td></tr>`).join('') || '<tr><td colspan="10" style="text-align:center;color:#6b7280">無符合條件的交易</td></tr>';
     };
     document.getElementById('fSym').onchange = render;
     document.getElementById('fSide').onchange = render;
