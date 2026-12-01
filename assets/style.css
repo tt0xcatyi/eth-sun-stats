@@ -90,3 +90,5 @@ input:focus,select:focus{outline:2px solid var(--primary-light);border-color:var
 .sidebar-group-row .sidebar-group-label{padding-right:4px}
 .nb{white-space:nowrap;cursor:help}
 .hidden-badge{display:inline-flex;align-items:center;gap:6px;background:#f3f4f6;color:#4b5563;font-weight:700;padding:6px 14px;border-radius:20px;border:1px dashed #d1d5db}
+th.r,td.r{text-align:right}
+.kpi-pct{font-size:15px;font-weight:700;margin-left:8px;letter-spacing:0;white-space:nowrap;display:inline-block}

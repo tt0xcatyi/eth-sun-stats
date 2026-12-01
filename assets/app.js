@@ -237,16 +237,24 @@
     if (!M) { main.innerHTML = `<div class="page-title">${key.slice(0, 4)} 年 ${+key.slice(5)} 月 報告</div>${dsBar()}<div class="card" style="margin-top:14px">「${DS_LABELS[dsKey]}」範圍內本月沒有平倉紀錄。</div>`; return; }
     const trades = X.trades.filter(t => t.month === key);
     const syms = [...new Set(trades.map(t => t.symbol))].sort();
+    // 與側欄一致的保證金加權報酬率：Σ盈虧 ÷ Σ開倉保證金（均價 × 最大持倉量 ÷ 槓桿）
+    const tPct = t => t.margin > 0 ? t.pnl / t.margin * 100 : (Number.isFinite(t.roi) ? t.roi : null);
+    const grpPct = ts => { const mg = ts.reduce((a, t) => a + (t.margin > 0 ? t.margin : 0), 0); return mg > 0 ? ts.reduce((a, t) => a + (t.margin > 0 ? t.pnl : 0), 0) / mg * 100 : null; };
+    const pTxt = v => v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(1)}%`;
+    const pSpan = v => `<span class="${v == null ? '' : cls(v)}">${pTxt(v)}</span>`;
+    const monthPct = r1(M.retPct);
+    const bestT = trades.reduce((a, t) => !a || t.pnl > a.pnl ? t : a, null), worstT = trades.reduce((a, t) => !a || t.pnl < a.pnl ? t : a, null);
+    const tDesc = t => `${sym(t.symbol)} ${t.side === 'Long' ? '多' : '空'} · ${pTxt(tPct(t))}`;
     main.innerHTML = `
       <div class="page-title">${key.slice(0, 4)} 年 ${+key.slice(5)} 月 報告</div>
       <div class="page-sub">依平倉時間 (UTC+8) 歸屬月份 · ${DS_LABELS[dsKey]}</div>
       ${dsBar()}${trades.some(t => t.src !== 'main_current') ? histNotice() : ''}
       <div class="grid kpis">
-        ${kpi('該月已實現盈虧', sMoney(M.pnl), `平均每筆 ${sMoney(M.avgPnl)}`, cls(M.pnl))}
+        ${kpi('該月已實現盈虧', `${sMoney(M.pnl)}<span class="kpi-pct ${cls(monthPct)}">${pTxt(monthPct)}</span>`, `平均每筆 ${sMoney(M.avgPnl)} · 報酬率＝盈虧 ÷ 開倉保證金 ${money(M.margin, 0)}`, cls(M.pnl))}
         ${kpi('勝率', num(M.winRate, 1) + '%', `${M.wins} 勝 / ${M.losses} 負`)}
         ${kpi('交易筆數', M.count, `${syms.length} 個幣種`)}
-        ${kpi('最大單筆獲利', sMoney(M.maxWin), '', cls(M.maxWin))}
-        ${kpi('最大單筆虧損', M.maxLoss < 0 ? sMoney(M.maxLoss) : '無虧損單', M.maxLoss < 0 ? '' : `最小單筆 ${sMoney(M.maxLoss)}`, M.maxLoss < 0 ? 'neg' : '')}
+        ${kpi('最大單筆獲利', sMoney(M.maxWin), bestT ? tDesc(bestT) : '', cls(M.maxWin))}
+        ${kpi('最大單筆虧損', M.maxLoss < 0 ? sMoney(M.maxLoss) : '無虧損單', M.maxLoss < 0 ? tDesc(worstT) : `最小單筆 ${sMoney(M.maxLoss)}（${tDesc(worstT)}）`, M.maxLoss < 0 ? 'neg' : '')}
         ${kpi('平均持倉時間', dur(M.avgHoldMin), `中位數 ${dur(M.medianHoldMin)}`)}
       </div>
       <div class="grid g2" style="margin-top:14px">
@@ -258,17 +266,21 @@
         <select id="fSym"><option value="">全部幣種</option>${syms.map(s => `<option value="${s}">${sym(s)}</option>`).join('')}</select>
         ${[...new Set(trades.map(t => t.src))].length > 1 ? `<select id="fSrc"><option value="">全部來源</option>${[...new Set(trades.map(t => t.src))].map(k => `<option value="${k}">${(SRC_TAG[k] || [k])[0]}</option>`).join('')}</select>` : ''}
         <select id="fSide"><option value="">全部方向</option><option value="Long">做多</option><option value="Short">做空</option></select></div></div>
-        <div class="tbl-wrap"><table><thead><tr><th>來源</th><th>幣種</th><th>方向</th><th>開倉時間 (UTC+8)</th><th>平倉時間 (UTC+8)</th><th>持倉時長</th><th>開倉均價</th><th>平倉均價</th><th>最大持倉量</th><th>已實現盈虧 USDT</th></tr></thead><tbody id="tBody"></tbody></table></div></div>`;
-    mk('cDay', barCfg(M.daily.map(d => d[0].slice(5).replace('-', '/')), M.daily.map(d => +d[1].toFixed(2))));
-    mk('cMSym', barCfg(M.symbols.map(s => sym(s[0])), M.symbols.map(s => +s[1].toFixed(2)), { indexAxis: 'y', scales: { x: { grid: { color: '#f1f2f4' } }, y: { grid: { display: false } } } }));
+        <div class="tbl-wrap"><table><thead><tr><th>來源</th><th>幣種</th><th>方向</th><th>開倉時間 (UTC+8)</th><th>平倉時間 (UTC+8)</th><th>持倉時長</th><th>開倉均價</th><th>平倉均價</th><th>最大持倉量</th><th class="r">已實現盈虧 USDT</th><th class="r">報酬率</th></tr></thead><tbody id="tBody"></tbody></table></div></div>`;
+    const dayPct = M.daily.map(d => grpPct(trades.filter(t => t.day === d[0])));
+    const symPct = M.symbols.map(s => grpPct(trades.filter(t => t.symbol === s[0])));
+    const tip = arr => ({ plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${sMoney(c.raw)}（${pTxt(arr[c.dataIndex])}）` } } } });
+    mk('cDay', barCfg(M.daily.map(d => d[0].slice(5).replace('-', '/')), M.daily.map(d => +d[1].toFixed(2)), tip(dayPct)));
+    mk('cMSym', barCfg(M.symbols.map(s => sym(s[0])), M.symbols.map(s => +s[1].toFixed(2)), Object.assign(tip(symPct), { indexAxis: 'y', scales: { x: { grid: { color: '#f1f2f4' } }, y: { grid: { display: false } } } })));
     const pdp = v => v >= 100 ? 2 : v >= 1 ? 4 : 6;
     const render = () => {
       const fs = document.getElementById('fSym').value, fd = document.getElementById('fSide').value;
       const fsrc = (document.getElementById('fSrc') || {}).value || '';
       const rows = trades.filter(t => (!fs || t.symbol === fs) && (!fd || t.side === fd) && (!fsrc || t.src === fsrc));
       const tot = rows.reduce((a, t) => a + t.pnl, 0);
-      document.getElementById('tCount').innerHTML = `${rows.length} 筆 · 合計 <span class="${cls(tot)}">${sMoney(tot)}</span>`;
-      document.getElementById('tBody').innerHTML = rows.map(t => `<tr><td>${srcTag(t.src)}</td><td><b>${sym(t.symbol)}</b></td><td><span class="tag ${t.side === 'Long' ? 'long' : 'short'}">${t.side === 'Long' ? '多' : '空'}</span></td><td>${fmtDT(t.opened)}</td><td>${fmtDT(t.closed)}</td><td>${dur(t.holdMin)}</td><td>${num(t.avgCost, pdp(t.avgCost))}</td><td>${num(t.avgClose, pdp(t.avgClose))}</td><td>${num(t.maxQty, 3)}</td><td class="${cls(t.pnl)}"><b>${sMoney(t.pnl)}</b></td></tr>`).join('') || '<tr><td colspan="10" style="text-align:center;color:#6b7280">無符合條件的交易</td></tr>';
+      const gp = grpPct(rows);
+      document.getElementById('tCount').innerHTML = `${rows.length} 筆 · 合計 <span class="${cls(tot)}">${sMoney(tot)}</span>${rows.length ? `<span class="${gp == null ? '' : cls(gp)}">（${pTxt(gp)}）</span>` : ''}`;
+      document.getElementById('tBody').innerHTML = rows.map(t => `<tr><td>${srcTag(t.src)}</td><td><b>${sym(t.symbol)}</b></td><td><span class="tag ${t.side === 'Long' ? 'long' : 'short'}">${t.side === 'Long' ? '多' : '空'}</span></td><td>${fmtDT(t.opened)}</td><td>${fmtDT(t.closed)}</td><td>${dur(t.holdMin)}</td><td>${num(t.avgCost, pdp(t.avgCost))}</td><td>${num(t.avgClose, pdp(t.avgClose))}</td><td>${num(t.maxQty, 3)}</td><td class="r ${cls(t.pnl)}"><b>${sMoney(t.pnl)}</b></td><td class="r" title="${t.margin > 0 ? `${sMoney(t.pnl)} ÷ 開倉保證金 ${money(t.margin)}（${t.leverage}x）` : '幣安 roi 欄位'}">${pSpan(tPct(t))}</td></tr>`).join('') || '<tr><td colspan="11" style="text-align:center;color:#6b7280">無符合條件的交易</td></tr>';
     };
     document.getElementById('fSym').onchange = render;
     document.getElementById('fSide').onchange = render;
